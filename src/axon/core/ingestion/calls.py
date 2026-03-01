@@ -22,7 +22,11 @@ from axon.core.graph.model import (
     generate_id,
 )
 from axon.core.ingestion.parser_phase import FileParseData
-from axon.core.ingestion.symbol_lookup import build_file_symbol_index, build_name_index, find_containing_symbol
+from axon.core.ingestion.symbol_lookup import (
+    build_file_symbol_index,
+    build_name_index,
+    find_containing_symbol,
+)
 from axon.core.parsers.base import CallInfo
 
 logger = logging.getLogger(__name__)
@@ -81,6 +85,7 @@ def resolve_call(
     file_path: str,
     call_index: dict[str, list[str]],
     graph: KnowledgeGraph,
+    caller_class_name: str = "",
 ) -> tuple[str | None, float]:
     """Resolve a call expression to a target node ID and confidence score.
 
@@ -105,6 +110,7 @@ def resolve_call(
         call_index: Mapping from symbol names to node IDs built by
             :func:`build_call_index`.
         graph: The knowledge graph.
+        caller_class_name: Class name of the containing symbol (if any).
 
     Returns:
         A tuple of ``(node_id, confidence)`` or ``(None, 0.0)`` if the
@@ -114,7 +120,9 @@ def resolve_call(
     receiver = call.receiver
 
     if receiver in ("self", "this"):
-        result = _resolve_self_method(name, file_path, call_index, graph)
+        result = _resolve_self_method(
+            name, file_path, call_index, graph, caller_class_name
+        )
         if result is not None:
             return result, 1.0
 
@@ -142,12 +150,14 @@ def _resolve_self_method(
     file_path: str,
     call_index: dict[str, list[str]],
     graph: KnowledgeGraph,
+    caller_class_name: str = "",
 ) -> str | None:
     """Find a method with *method_name* in the same file (same class).
 
     When the receiver is ``self`` or ``this`` the target must be a Method
     node defined in the same file.
     """
+    fallback: str | None = None
     for nid in call_index.get(method_name, []):
         node = graph.get_node(nid)
         if (
@@ -155,8 +165,11 @@ def _resolve_self_method(
             and node.label == NodeLabel.METHOD
             and node.file_path == file_path
         ):
-            return nid
-    return None
+            if caller_class_name and node.class_name == caller_class_name:
+                return nid
+            if fallback is None:
+                fallback = nid
+    return fallback
 
 def _resolve_via_imports(
     name: str,
@@ -315,8 +328,11 @@ def process_calls(
                 )
                 continue
 
+            source_node = graph.get_node(source_id)
+            caller_class_name = source_node.class_name if source_node is not None else ""
+
             target_id, confidence = resolve_call(
-                call, fpd.file_path, call_index, graph
+                call, fpd.file_path, call_index, graph, caller_class_name
             )
             if target_id is not None:
                 _add_calls_edge(source_id, target_id, confidence, graph, seen)
@@ -328,7 +344,7 @@ def process_calls(
                     continue
                 arg_call = CallInfo(name=arg_name, line=call.line)
                 arg_id, arg_conf = resolve_call(
-                    arg_call, fpd.file_path, call_index, graph
+                    arg_call, fpd.file_path, call_index, graph, caller_class_name
                 )
                 if arg_id is not None:
                     _add_calls_edge(source_id, arg_id, arg_conf * 0.8, graph, seen)
@@ -338,7 +354,7 @@ def process_calls(
             if receiver and receiver not in ("self", "this"):
                 receiver_call = CallInfo(name=receiver, line=call.line)
                 recv_id, recv_conf = resolve_call(
-                    receiver_call, fpd.file_path, call_index, graph
+                    receiver_call, fpd.file_path, call_index, graph, caller_class_name
                 )
                 if recv_id is not None:
                     _add_calls_edge(source_id, recv_id, recv_conf, graph, seen)
@@ -364,6 +380,7 @@ def process_calls(
             if label is None:
                 continue
             source_id = generate_id(label, fpd.file_path, symbol_name)
+            decorator_class_name = symbol.class_name if symbol.kind == "method" else ""
 
             for dec_name in symbol.decorators:
                 # Strip the base name for dotted decorators (e.g. "app.route" → "route")
@@ -371,13 +388,21 @@ def process_calls(
                 base_name = dec_name.rsplit(".", 1)[-1] if "." in dec_name else dec_name
                 call_obj = CallInfo(name=base_name, line=symbol.start_line)
                 target_id, confidence = resolve_call(
-                    call_obj, fpd.file_path, call_index, graph
+                    call_obj,
+                    fpd.file_path,
+                    call_index,
+                    graph,
+                    decorator_class_name,
                 )
                 if target_id is None and "." in dec_name:
                     # Try full dotted name as well.
                     call_obj = CallInfo(name=dec_name, line=symbol.start_line)
                     target_id, confidence = resolve_call(
-                        call_obj, fpd.file_path, call_index, graph
+                        call_obj,
+                        fpd.file_path,
+                        call_index,
+                        graph,
+                        decorator_class_name,
                     )
                 if target_id is None:
                     continue

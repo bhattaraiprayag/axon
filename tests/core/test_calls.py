@@ -19,7 +19,7 @@ from axon.core.ingestion.calls import (
 )
 from axon.core.ingestion.parser_phase import FileParseData
 from axon.core.ingestion.symbol_lookup import build_name_index
-from axon.core.parsers.base import CallInfo, ParseResult, SymbolInfo
+from axon.core.parsers.base import CallInfo, ParseResult
 
 _CALLABLE_LABELS = (NodeLabel.FUNCTION, NodeLabel.METHOD, NodeLabel.CLASS)
 
@@ -443,6 +443,222 @@ class TestResolveMethodCallSelf:
         )
         assert target_id == expected_id
         assert confidence == 1.0
+
+    def test_resolve_method_call_self_prefers_caller_class(self) -> None:
+        """self.method() prefers same-class match in multi-class files."""
+        g = KnowledgeGraph()
+        _add_file_node(g, "src/models.py")
+
+        _add_symbol_node(g, NodeLabel.CLASS, "src/models.py", "User", 1, 20)
+        _add_symbol_node(
+            g,
+            NodeLabel.METHOD,
+            "src/models.py",
+            "validate",
+            3,
+            8,
+            class_name="User",
+        )
+        _add_symbol_node(
+            g,
+            NodeLabel.METHOD,
+            "src/models.py",
+            "save",
+            10,
+            15,
+            class_name="User",
+        )
+
+        _add_symbol_node(g, NodeLabel.CLASS, "src/models.py", "Order", 22, 50)
+        _add_symbol_node(
+            g,
+            NodeLabel.METHOD,
+            "src/models.py",
+            "validate",
+            24,
+            30,
+            class_name="Order",
+        )
+        _add_symbol_node(
+            g,
+            NodeLabel.METHOD,
+            "src/models.py",
+            "save",
+            32,
+            40,
+            class_name="Order",
+        )
+
+        index = build_name_index(g, _CALLABLE_LABELS)
+        call = CallInfo(name="validate", line=35, receiver="self")
+        target_id, confidence = resolve_call(
+            call,
+            "src/models.py",
+            index,
+            g,
+            caller_class_name="Order",
+        )
+
+        expected_id = generate_id(NodeLabel.METHOD, "src/models.py", "Order.validate")
+        assert target_id == expected_id
+        assert confidence == 1.0
+
+    def test_resolve_method_call_this_prefers_caller_class(self) -> None:
+        """this.method() prefers same-class match in multi-class files."""
+        g = KnowledgeGraph()
+        _add_file_node(g, "src/service.ts")
+
+        _add_symbol_node(g, NodeLabel.CLASS, "src/service.ts", "UserService", 1, 20)
+        _add_symbol_node(
+            g,
+            NodeLabel.METHOD,
+            "src/service.ts",
+            "validate",
+            3,
+            8,
+            class_name="UserService",
+        )
+        _add_symbol_node(
+            g,
+            NodeLabel.METHOD,
+            "src/service.ts",
+            "save",
+            10,
+            15,
+            class_name="UserService",
+        )
+
+        _add_symbol_node(g, NodeLabel.CLASS, "src/service.ts", "OrderService", 22, 50)
+        _add_symbol_node(
+            g,
+            NodeLabel.METHOD,
+            "src/service.ts",
+            "validate",
+            24,
+            30,
+            class_name="OrderService",
+        )
+        _add_symbol_node(
+            g,
+            NodeLabel.METHOD,
+            "src/service.ts",
+            "save",
+            32,
+            40,
+            class_name="OrderService",
+        )
+
+        index = build_name_index(g, _CALLABLE_LABELS)
+        call = CallInfo(name="validate", line=35, receiver="this")
+        target_id, confidence = resolve_call(
+            call,
+            "src/service.ts",
+            index,
+            g,
+            caller_class_name="OrderService",
+        )
+
+        expected_id = generate_id(
+            NodeLabel.METHOD, "src/service.ts", "OrderService.validate"
+        )
+        assert target_id == expected_id
+        assert confidence == 1.0
+
+    def test_resolve_method_call_self_fallback_without_class_context(self) -> None:
+        """Without caller class context, keep existing same-file fallback behavior."""
+        g = KnowledgeGraph()
+        _add_file_node(g, "src/models.py")
+        _add_symbol_node(g, NodeLabel.CLASS, "src/models.py", "User", 1, 20)
+        _add_symbol_node(
+            g,
+            NodeLabel.METHOD,
+            "src/models.py",
+            "validate",
+            3,
+            8,
+            class_name="User",
+        )
+        _add_symbol_node(g, NodeLabel.CLASS, "src/models.py", "Order", 22, 50)
+        _add_symbol_node(
+            g,
+            NodeLabel.METHOD,
+            "src/models.py",
+            "validate",
+            24,
+            30,
+            class_name="Order",
+        )
+
+        index = build_name_index(g, _CALLABLE_LABELS)
+        call = CallInfo(name="validate", line=35, receiver="self")
+        target_id, confidence = resolve_call(call, "src/models.py", index, g)
+
+        expected_id = generate_id(NodeLabel.METHOD, "src/models.py", "User.validate")
+        assert target_id == expected_id
+        assert confidence == 1.0
+
+    def test_process_calls_uses_source_method_class_for_self_calls(self) -> None:
+        """process_calls passes the containing method class for self resolution."""
+        g = KnowledgeGraph()
+        _add_file_node(g, "src/models.py")
+        _add_symbol_node(g, NodeLabel.CLASS, "src/models.py", "User", 1, 20)
+        user_validate_id = _add_symbol_node(
+            g,
+            NodeLabel.METHOD,
+            "src/models.py",
+            "validate",
+            3,
+            8,
+            class_name="User",
+        )
+        user_save_id = _add_symbol_node(
+            g,
+            NodeLabel.METHOD,
+            "src/models.py",
+            "save",
+            10,
+            15,
+            class_name="User",
+        )
+
+        _add_symbol_node(g, NodeLabel.CLASS, "src/models.py", "Order", 22, 50)
+        order_validate_id = _add_symbol_node(
+            g,
+            NodeLabel.METHOD,
+            "src/models.py",
+            "validate",
+            24,
+            30,
+            class_name="Order",
+        )
+        order_save_id = _add_symbol_node(
+            g,
+            NodeLabel.METHOD,
+            "src/models.py",
+            "save",
+            32,
+            40,
+            class_name="Order",
+        )
+
+        parse_data = [
+            FileParseData(
+                file_path="src/models.py",
+                language="python",
+                parse_result=ParseResult(
+                    calls=[
+                        CallInfo(name="validate", line=12, receiver="self"),
+                        CallInfo(name="validate", line=35, receiver="self"),
+                    ],
+                ),
+            ),
+        ]
+
+        process_calls(parse_data, g)
+        pairs = {(rel.source, rel.target) for rel in g.get_relationships_by_type(RelType.CALLS)}
+        assert (user_save_id, user_validate_id) in pairs
+        assert (order_save_id, order_validate_id) in pairs
+        assert (order_save_id, user_validate_id) not in pairs
 
 
 # ---------------------------------------------------------------------------

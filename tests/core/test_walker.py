@@ -6,8 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from axon.core.ingestion.walker import FileEntry, discover_files, walk_repo
-
+from axon.core.ingestion.walker import discover_files, walk_repo
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -221,3 +220,48 @@ class TestWalkRepoSkipsBinary:
 
         assert "binary.py" not in paths
         assert "valid.py" in paths
+
+
+class TestWalkRepoFilesystemSafety:
+    """Filesystem hardening behavior for walker discovery/reads."""
+
+    def test_walk_repo_skips_symlinked_files(self, tmp_path: Path) -> None:
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        (repo / "real.py").write_text("def real(): pass", encoding="utf-8")
+
+        outside = tmp_path / "outside.py"
+        outside.write_text("def outside(): pass", encoding="utf-8")
+        symlink = repo / "link_outside.py"
+        try:
+            symlink.symlink_to(outside.resolve())
+        except (NotImplementedError, OSError):
+            pytest.skip("Symlinks are not supported in this environment")
+
+        entries = walk_repo(repo)
+        paths = {e.path for e in entries}
+        assert "real.py" in paths
+        assert "link_outside.py" not in paths
+
+    def test_walk_repo_skips_oversized_files(self, tmp_path: Path) -> None:
+        (tmp_path / "small.py").write_text("x = 1", encoding="utf-8")
+        (tmp_path / "large.py").write_text(f"x = '{'a' * 256}'", encoding="utf-8")
+
+        entries = walk_repo(tmp_path, max_file_size_bytes=32)
+        paths = {e.path for e in entries}
+        assert "small.py" in paths
+        assert "large.py" not in paths
+
+    def test_walk_repo_enforces_max_walk_depth(self, tmp_path: Path) -> None:
+        shallow = tmp_path / "a" / "b"
+        shallow.mkdir(parents=True)
+        (shallow / "inside_limit.py").write_text("x = 1", encoding="utf-8")
+
+        deep = shallow / "c"
+        deep.mkdir()
+        (deep / "beyond_limit.py").write_text("x = 2", encoding="utf-8")
+
+        entries = walk_repo(tmp_path, max_walk_depth=2)
+        paths = {e.path for e in entries}
+        assert "a/b/inside_limit.py" in paths
+        assert "a/b/c/beyond_limit.py" not in paths
